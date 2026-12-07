@@ -1,0 +1,151 @@
+#define BLYNK_TEMPLATE_ID "TMPL30Inn34sb"
+#define BLYNK_TEMPLATE_NAME "iot titans"
+#define BLYNK_AUTH_TOKEN "PFQszxz8sZn5YQdmmCXAJ7i26RKjJerF"
+
+#include <WiFi.h>
+#include <BlynkSimpleEsp32.h>
+#include <NewPing.h>
+
+// WIFI
+char ssid[] = "Internet";
+char pass[] = "Jislwifi*8";
+
+// ULTRASONIC 
+#define TRIGGER_PIN 32
+#define ECHO_PIN 33
+#define MAX_DISTANCE 200
+
+NewPing sonar(TRIGGER_PIN, ECHO_PIN, MAX_DISTANCE);
+
+// VARIABLES
+float previousLVL = 0;
+
+unsigned long lastCycleTime = 0;
+bool readyForNextCycle = true;
+
+void setup() {
+  Serial.begin(9600);
+  delay(1000);
+
+  Blynk.begin(BLYNK_AUTH_TOKEN, ssid, pass);
+  Serial.println("Blynk Connected");
+}
+
+void loop() {
+  Blynk.run();
+
+  // WAITING FOR NEXT CYCLE (10 sec)
+  if (readyForNextCycle && millis() - lastCycleTime < 10000) {
+    Serial.print("Waiting for next cycle... ");
+    Serial.print((10000 - (millis() - lastCycleTime)) / 1000);
+    Serial.println(" sec left");
+    delay(1000);
+    return;
+  }
+
+  if (readyForNextCycle) {
+
+    readyForNextCycle = false;
+
+    Serial.println("\n===== NEW CYCLE STARTED =====");
+
+    // SENSOR READINGS (with 3 sec delay)
+    int samples = 5;
+    float readings[5];
+    int count = 0;
+
+    for (int i = 0; i < samples; i++) {
+      int d = sonar.ping_cm();
+
+      Serial.print("Reading ");
+      Serial.print(i + 1);
+      Serial.print(": ");
+      Serial.print(d);
+      Serial.println(" cm");
+
+      if (d > 0 && d < MAX_DISTANCE) {
+        readings[count++] = d;
+      }
+
+      // 3 sec delay with Blynk running
+      unsigned long t = millis();
+      while (millis() - t < 3000) {
+        Blynk.run();
+        delay(10);
+      }
+    }
+
+    // FILTER
+    float currentLVL = previousLVL;
+
+    if (count >= 3) {
+      float sum = 0, minVal = readings[0], maxVal = readings[0];
+
+      for (int i = 0; i < count; i++) {
+        if (readings[i] < minVal) minVal = readings[i];
+        if (readings[i] > maxVal) maxVal = readings[i];
+        sum += readings[i];
+      }
+
+      sum = sum - minVal - maxVal;
+      currentLVL = sum / (count - 2);
+    }
+
+    // RoR (cm/sec)
+    float ror = (previousLVL - currentLVL) / 1.0;
+    if (ror < 0) ror = 0;
+
+    // MODE
+    String mode = "NORMAL";
+
+    if (currentLVL <= 55 && currentLVL > 45) {
+      mode = "EMERGENCY";
+    }
+    else if (currentLVL <= 65 && currentLVL > 55) {
+      mode = "ALERT";
+    }
+
+    // PRINT RESULTS
+    Serial.println("\n===== RESULT =====");
+    Serial.print("Current Level : "); Serial.println(currentLVL);
+    Serial.print("Previous Level: "); Serial.println(previousLVL);
+    Serial.print("RoR (cm/sec)  : "); Serial.println(ror);
+    Serial.print("Mode          : "); Serial.println(mode);
+    Serial.println("==================");
+
+    // RESET OUTPUTS
+    Blynk.virtualWrite(V3, 0);
+    Blynk.virtualWrite(V4, 0);
+    Blynk.virtualWrite(V5, 0);
+    Blynk.virtualWrite(V6, 0);
+
+    // SEND DATA
+    Blynk.virtualWrite(V0, previousLVL);
+    Blynk.virtualWrite(V1, currentLVL);
+    Blynk.virtualWrite(V2, ror);
+
+    // LOGIC
+    if (mode == "NORMAL") {
+      Blynk.virtualWrite(V6, 255);
+    }
+    else if (mode == "ALERT") {
+      Blynk.virtualWrite(V5, 255);
+    }
+    else if (mode == "EMERGENCY") {
+      Blynk.virtualWrite(V4, 255);
+      Blynk.virtualWrite(V3, 255);
+
+      Serial.println("EMERGENCY: RED LED + Speaker ON");
+      Blynk.logEvent("flood_alert", "Water Level CRITICAL!");
+    }
+
+    // UPDATE
+    previousLVL = currentLVL;
+
+    // Start 10 sec wait
+    lastCycleTime = millis();
+    readyForNextCycle = true;
+
+    Serial.println("\nWaiting 10 seconds for next cycle...\n");
+  }
+}
